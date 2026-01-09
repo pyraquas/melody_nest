@@ -1,81 +1,90 @@
-mod midi;
+use midly::{MidiMessage, Smf, TrackEventKind};
+use rodio::{
+    OutputStream, OutputStreamBuilder, Sink,
+    source::{SineWave, Source},
+};
 
-use rodio::{Decoder, OutputStream, OutputStreamBuilder};
-use std::fs::File;
-use std::io::BufReader;
+use std::{collections::HashMap, time::Duration};
+
 use std::thread::sleep;
-use std::time::Duration;
 
 fn main() {
-    println!("Hello, world!");
+    let note_on_events = extract_note_on_events();
 
-    // Get an output stream handle to the default physical sound device.
+    let song = note_on_events.get(0).unwrap();
+
+    // Set up the audio output stream and mixer
     let stream_handle =
         OutputStreamBuilder::open_default_stream().expect("open default audio stream");
 
-    //play_song(&stream_handle);
-
-    midi::open("partitions/verso.mid");
-}
-
-enum Notes {
-    A6, //La
-    B6, //Si
-    C6, //Do
-    D6, //Re
-    E6, //Mi
-    F6, //Fa
-    G6, //Sol
-}
-
-fn play_note(stream_handle: &OutputStream, notes: Vec<Notes>) {
-    for note in notes {
-        let src = match note {
-            Notes::A6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/a6.mp3").unwrap())).unwrap()
-            }
-            Notes::B6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/b6.mp3").unwrap())).unwrap()
-            }
-            Notes::C6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/c6.mp3").unwrap())).unwrap()
-            }
-            Notes::D6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/d6.mp3").unwrap())).unwrap()
-            }
-            Notes::E6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/e6.mp3").unwrap())).unwrap()
-            }
-            Notes::F6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/f6.mp3").unwrap())).unwrap()
-            }
-            Notes::G6 => {
-                Decoder::try_from(BufReader::new(File::open("notes/g6.mp3").unwrap())).unwrap()
-            }
-        };
-        stream_handle.mixer().add(src);
+    // Play the notes based on the extracted MIDI events
+    for (delta_time, key) in song {
+        add_note(&stream_handle, *key);
+        sleep(Duration::from_micros((*delta_time as u64)));
     }
 }
 
-fn play_song(stream_handle: &OutputStream) {
-    let tempo = 500;
-    let partition = vec![
-        vec![Notes::C6, Notes::D6, Notes::E6],
-        vec![Notes::E6],
-        vec![Notes::F6],
-        vec![Notes::G6],
-        vec![Notes::A6],
-        vec![Notes::B6],
-        vec![Notes::A6],
-        vec![Notes::G6],
-        vec![Notes::F6],
-        vec![Notes::E6],
-        vec![Notes::D6],
-        vec![Notes::C6],
-    ];
+fn extract_note_on_events() -> Vec<Vec<(u32, u8)>> {
+    let midi_file = Smf::parse(include_bytes!("../partitions/verso.mid")).unwrap();
 
-    for note in partition {
-        play_note(stream_handle, note);
-        sleep(Duration::from_millis(tempo));
+    let tick_per_beat: u32 = match midi_file.header.timing {
+        midly::Timing::Metrical(tpb) => tpb.as_int() as u32,
+        _ => panic!("Unsupported timing format"),
+    };
+    let mut tracks_note_on_event = Vec::new();
+    let mut note_on_events = Vec::new();
+    for (i, track) in midi_file.tracks.iter().enumerate() {
+        let mut tempo = 50000; // Default tempo in microseconds per beat
+        let mut delta_tick: u32 = 0; // Unit is Midi tick
+        for event in track.iter() {
+            match event.kind {
+                TrackEventKind::Meta(midly::MetaMessage::Tempo(t)) => {
+                    tempo = t.as_int();
+                }
+                TrackEventKind::Midi {
+                    channel: _,
+                    message,
+                } => match message {
+                    MidiMessage::NoteOn { key, vel } => {
+                        if vel.as_int() != 0 {
+                            note_on_events
+                                .push(((delta_tick * tempo) / tick_per_beat, key.as_int()));
+                            delta_tick = 0;
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            delta_tick += event.delta.as_int();
+        }
+        tracks_note_on_event.push(note_on_events.clone());
+        note_on_events.clear();
     }
+    tracks_note_on_event
+}
+
+fn add_note(stream_handle: &OutputStream, note: u8) {
+    let sink = Sink::connect_new(stream_handle.mixer());
+    let frequency = 440.0 * 2f32.powf((note as f32 - 69.0) / 12.0);
+
+    let sine = SineWave::new(frequency).take_duration(Duration::from_millis(300));
+    sink.append(sine);
+    sink.detach();
+    println!("Playing note: {} Hz", frequency);
+}
+
+fn create_note_sources(notes: Vec<u8>, stream_handle: &OutputStream) -> HashMap<u8, Sink> {
+    let mut notes_track: HashMap<u8, Sink> = HashMap::new();
+    notes.iter().for_each(|note| {
+        if notes_track.contains_key(note) {
+            return;
+        }
+        let frequency = 440.0 * 2f32.powf((*note as f32 - 69.0) / 12.0);
+        let sine = SineWave::new(frequency);
+        let sink = Sink::connect_new(stream_handle.mixer());
+        sink.append(sine);
+        notes_track.insert(*note, sink);
+    });
+    notes_track
 }

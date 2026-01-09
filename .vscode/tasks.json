@@ -19,6 +19,24 @@
                 "reveal": "always",
                 "panel": "dedicated"
             }
+        },
+        {
+            "label": "cargo test",
+            "type": "process",
+            "command": "cargo",
+            "args": [
+                "test",
+            ],
+            "group": {
+                "kind": "test"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            }
         }
     ]
 }
